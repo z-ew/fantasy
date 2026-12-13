@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fantasy HQ</title>
+<style>
+:root{--bg:#f4f6f3;--card:#fff;--ink:#17201a;--mute:#66716a;--line:#dde3de;--me:#137a4b;--opp:#c0392b;--hi:#fff5cc;--live:#e0245e}
+@media(prefers-color-scheme:dark){:root{--bg:#101511;--card:#19211b;--ink:#e8eee9;--mute:#93a098;--line:#2b362e;--me:#4cc38a;--opp:#ff7b6b;--hi:#3a3416;--live:#ff5c8a}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.4 system-ui,sans-serif}
+main,header{max-width:1100px;margin:auto;padding:12px 16px}
+header{display:flex;gap:8px;flex-wrap:wrap;align-items:center}h1{font-size:20px;margin:0 auto 0 0}h3{margin:0 0 8px;font-size:15px}
+button,input,select,textarea{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 10px}
+button{cursor:pointer}button.on{background:var(--ink);color:var(--bg)}
+input,textarea{width:100%}textarea{height:80px}
+.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1fr))}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:12px;min-width:0}
+.grid .card{margin:0}
+.score{display:flex;justify-content:space-between;gap:8px;margin-bottom:8px}.score b{font-size:24px;display:block;font-variant-numeric:tabular-nums}
+.score div:last-child{text-align:right}
+.row{display:grid;grid-template-columns:22px 1fr auto auto;gap:6px;align-items:center;padding:4px 2px;border-top:1px solid var(--line)}
+.row.f{background:var(--hi)}.row small,.mute{color:var(--mute)}
+.star{border:0;background:none;padding:0;font-size:16px}
+.pts{font-variant-numeric:tabular-nums;min-width:44px;text-align:right;font-weight:600}
+.tag{font-size:11px;border:1px solid currentColor;border-radius:4px;padding:0 4px;margin-left:3px;white-space:nowrap}
+.me{color:var(--me)}.opp{color:var(--opp)}.live{color:var(--live);font-weight:600}
+.cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}@media(max-width:560px){.cols{grid-template-columns:minmax(0,1fr)}}
+label{display:block;margin:10px 0 4px;font-weight:600}.err{color:var(--opp)}a{color:inherit}
+</style></head><body>
+<header><h1>🏈 Fantasy HQ</h1><span id="stamp" class="mute"></span>
+<button data-tab="matchups">Matchups</button><button data-tab="players">Players</button><button data-tab="games">Games</button><button data-tab="focus">★ Focus</button>
+<button data-tab="setup">Setup</button><button id="refresh">↻</button></header>
+<main id="app"></main>
+<script>
+const $=s=>document.querySelector(s);
+const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
+const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{}};
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let cfg=load('fhq.cfg',{user:'',espnId:'',espnTeam:'',paste:''}),focus=new Set(load('fhq.focus',[]));
+let tab=cfg.user||cfg.espnId?'matchups':'setup',S={leagues:[],games:{},errors:[],season:0,week:0},players=null,espnTeams=[],busy=false;
+const SL='https://api.sleeper.app/v1';
+const get=async(u,o)=>{const r=await fetch(u,o);if(!r.ok)throw Error(r.status+' from '+new URL(u).host);return r.json()};
+const team=t=>({WSH:'WAS',JAC:'JAX',LA:'LAR'}[t]||t||'FA');
+const key=(n,pos,t)=>pos==='DEF'?'def-'+team(t):n.toLowerCase().replace(/[^a-z ]/g,'').replace(/ (jr|sr|ii|iii|iv|v)$/,'').replace(/ /g,'')+'-'+pos;
+const num=x=>(Number(x)||0).toFixed(1);
+
+async function sleeper(){
+  if(!cfg.user)return[];
+  const u=await get(SL+'/user/'+encodeURIComponent(cfg.user.trim()));
+  if(!u)throw Error('Sleeper username not found');
+  const ls=await get(`${SL}/user/${u.user_id}/leagues/nfl/${S.season}`);
+  if(!players)players=await get(SL+'/players/nfl');
+  return Promise.all(ls.map(async l=>{
+    const [rs,us,ms]=await Promise.all(['rosters','users','matchups/'+S.week].map(p=>get(`${SL}/league/${l.league_id}/${p}`)));
+    const mine=rs.find(r=>r.owner_id===u.user_id||(r.co_owners||[]).includes(u.user_id));
+    if(!mine)return{name:l.name,note:'No team of yours found'};
+    const side=m=>{if(!m)return null;
+      const r=rs.find(r=>r.roster_id===m.roster_id),o=us.find(x=>x.user_id===r?.owner_id);
+      const starters=m.starters||[];
+      const mk=(id,start)=>{const p=players[id]||{},pos=p.position||'',name=p.full_name||`${p.first_name||''} ${p.last_name||''}`.trim()||id;
+        return{key:key(name,pos,p.team||id),name,pos,team:team(p.team),inj:p.injury_status,pts:m.players_points?.[id]??0,start}};
+      return{name:o?.metadata?.team_name||o?.display_name||'Team '+m.roster_id,total:m.custom_points??m.points,
+        players:[...starters.filter(i=>i!=='0').map(i=>mk(i,true)),...(m.players||[]).filter(i=>!starters.includes(i)).map(i=>mk(i,false))]}};
+    const me=ms.find(m=>m.roster_id===mine.roster_id);
+    const them=me?.matchup_id!=null?ms.find(m=>m.matchup_id===me.matchup_id&&m.roster_id!==me.roster_id):null;
+    return{name:l.name,me:side(me),opp:side(them),note:them?'':'No head-to-head matchup this week (bye or eliminated)'};
+  }));
+}
+
+const PRO={1:'ATL',2:'BUF',3:'CHI',4:'CIN',5:'CLE',6:'DAL',7:'DEN',8:'DET',9:'GB',10:'TEN',11:'IND',12:'KC',13:'LV',14:'LAR',15:'MIA',16:'MIN',17:'NE',18:'NO',19:'NYG',20:'NYJ',21:'PHI',22:'ARI',23:'PIT',24:'LAC',25:'SF',26:'SEA',27:'TB',28:'WAS',29:'CAR',30:'JAX',33:'BAL',34:'HOU'};
+const POS={1:'QB',2:'RB',3:'WR',4:'TE',5:'K',16:'DEF'};
+const espnUrl=()=>`https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/${S.season||new Date().getFullYear()}/segments/0/leagues/${encodeURIComponent(cfg.espnId)}?view=mTeam&view=mRoster&view=mMatchup&view=mMatchupScore&view=mLiveScoring&view=mSettings`+(S.week?'&scoringPeriodId='+S.week:'');
+
+async function espn(){
+  if(!cfg.espnId&&!cfg.paste)return[];
+  let d,note='';
+  try{if(!cfg.espnId)throw Error('no id');d=await get(espnUrl(),{credentials:'include'}).catch(()=>get(espnUrl()))}
+  catch(e){
+    if(!cfg.paste)throw Error('ESPN blocked the direct connection (private league or browser restriction). Use the paste box in Setup.');
+    d=JSON.parse(cfg.paste);if(!d.teams)throw Error('ESPN pasted text is not league data (not signed in, or not authorized). Clear the box, sign in to ESPN in this browser and copy again.');note='ESPN is from pasted data, not live. Paste again to update.';
+  }
+  const tname=t=>t?.name||`${t?.location||''} ${t?.nickname||''}`.trim()||'Team '+t?.id;
+  espnTeams=(d.teams||[]).map(t=>({id:t.id,name:tname(t)}));
+  const name=d.settings?.name||'ESPN league',id=Number(cfg.espnTeam);
+  if(!id)return[{name,note:'Pick your ESPN team in Setup'}];
+  const week=S.week||d.scoringPeriodId,period=d.status?.currentMatchupPeriod;
+  const g=(d.schedule||[]).find(m=>m.matchupPeriodId===period&&(m.home?.teamId===id||m.away?.teamId===id));
+  const side=s=>{if(!s)return null;
+    const t=d.teams.find(t=>t.id===s.teamId);
+    const entries=s.rosterForCurrentScoringPeriod?.entries||t?.roster?.entries||[];
+    const ps=entries.map(e=>{const p=e.playerPoolEntry?.player||{},pos=POS[p.defaultPositionId]||'',tm=PRO[p.proTeamId]||'FA';
+      const stat=src=>p.stats?.find(x=>x.scoringPeriodId===week&&x.statSourceId===src&&x.statSplitTypeId!==0)?.appliedTotal;
+      return{key:key(p.fullName||'?',pos,tm),name:p.fullName||'?',pos,team:tm,inj:p.injuryStatus&&p.injuryStatus!=='ACTIVE'?p.injuryStatus:'',
+        pts:stat(0)??0,proj:stat(1),start:![20,21].includes(e.lineupSlotId)}}).sort((a,b)=>b.start-a.start);
+    return{name:tname(t),total:s.totalPointsLive??s.totalPoints??0,players:ps}};
+  if(!g)return[{name,note:'No ESPN matchup found this week'}];
+  const home=g.home?.teamId===id;
+  return[{name,me:side(home?g.home:g.away),opp:side(home?g.away:g.home),note}];
+}
+
+async function scoreboard(){
+  const d=await get('https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard');
+  S.season=d.season?.year;S.week=d.week?.number;
+  S.games={};
+  for(const e of d.events||[]){
+    const c=e.competitions[0].competitors,a=c.find(x=>x.homeAway==='away'),h=c.find(x=>x.homeAway==='home');
+    const g={id:e.id,at:e.date,state:e.status.type.state,detail:e.status.type.shortDetail,away:team(a.team.abbreviation),home:team(h.team.abbreviation),as:a.score,hs:h.score};
+    S.games[g.away]=S.games[g.home]=g;
+  }
+}
+
+async function refresh(){
+  if(busy)return;busy=true;$('#stamp').textContent='Updating…';
+  const errors=[];
+  try{await scoreboard()}catch(e){
+    errors.push('NFL scoreboard: '+e.message);
+    try{const n=await get(SL+'/state/nfl');S.season=+n.season;S.week=n.week}catch{}
+  }
+  const res=await Promise.allSettled([sleeper(),espn()]);
+  const prev=S.leagues;S.leagues=[];
+  res.forEach((r,i)=>{const src=['Sleeper','ESPN'][i];
+    if(r.status==='fulfilled')S.leagues.push(...r.value.map(l=>({...l,src})));
+    else{errors.push(src+': '+r.reason.message);S.leagues.push(...prev.filter(l=>l.src===src))}});
+  S.errors=errors;busy=false;
+  $('#stamp').textContent=`Week ${S.week||'?'} · ${new Date().toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})}`;
+  if(tab!=='setup')render();else fillTeams();
+}
+
+function everyone(){
+  const m=new Map;
+  S.leagues.forEach(l=>['me','opp'].forEach(w=>l[w]?.players.forEach(p=>{
+    if(!m.has(p.key))m.set(p.key,{...p,uses:[]});
+    m.get(p.key).uses.push({league:l.name,who:w,start:p.start,pts:p.pts});
+  })));
+  return[...m.values()];
+}
+const status=t=>{const g=S.games[t];if(!g)return S.week?'Bye / no game':'';
+  if(g.state==='pre')return new Date(g.at).toLocaleString([],{weekday:'short',hour:'numeric',minute:'2-digit'});
+  return`<span class="${g.state==='in'?'live':''}">${esc(g.away)} ${esc(g.as)}–${esc(g.hs)} ${esc(g.home)} · ${esc(g.detail)}</span>`};
+const row=(p,extra,pts)=>`<div class="row ${focus.has(p.key)?'f':''}"><button class="star" data-star="${esc(p.key)}" aria-label="Focus on ${esc(p.name)}">${focus.has(p.key)?'★':'☆'}</button>
+<div><b>${esc(p.name)}</b> <small>${esc(p.pos)} ${esc(p.team)}${p.inj?' · '+esc(p.inj):''}</small><br><small>${status(p.team)}</small></div><div>${extra||''}</div><div class="pts">${pts??''}</div></div>`;
+const tags=p=>p.uses.map(u=>`<div><span class="tag ${u.who}">${u.who==='me'?'FOR':'VS'}${u.start?'':' bench'} · ${esc(u.league.slice(0,14))} · ${num(u.pts)}</span></div>`).join('');
+let bench=false;
+const lineup=s=>(s?.players||[]).filter(p=>bench||p.start).map(p=>row(p,'',num(p.pts)+(p.proj!=null?`<br><small>proj ${num(p.proj)}</small>`:''))).join('');
+
+const views={
+matchups:()=>`<p><button data-bench class="${bench?'on':''}">Show bench</button></p><div class="grid">`+S.leagues.map(l=>`<section class="card"><h3>${esc(l.name)} <small class="mute">${l.src}</small></h3>
+${l.me?`<div class="score"><div class="me">${esc(l.me.name)}<b>${num(l.me.total)}</b></div>${l.opp?`<div class="opp">${esc(l.opp.name)}<b>${num(l.opp.total)}</b></div>`:''}</div>
+<div class="cols"><div>${lineup(l.me)}</div><div>${lineup(l.opp)}</div></div>`:''}<p class="mute">${esc(l.note||'')}</p></section>`).join('')+'</div>',
+players:()=>{const all=everyone().filter(p=>p.uses.some(u=>u.start));
+  const rank=p=>({in:0,pre:1,post:2}[S.games[p.team]?.state]??3);
+  all.sort((a,b)=>rank(a)-rank(b)||b.uses.length-a.uses.length);
+  return`<input id="q" placeholder="Search players"><div class="card">${all.map(p=>row(p,tags(p))).join('')||'No players yet'}</div>`},
+games:()=>{const all=everyone();
+  return[...new Set(Object.values(S.games))].sort((a,b)=>({in:0,pre:1,post:2}[a.state]-{in:0,pre:1,post:2}[b.state])||a.at.localeCompare(b.at)).map(g=>{
+    const ps=all.filter(p=>(p.team===g.away||p.team===g.home)&&p.uses.some(u=>u.start));
+    return`<section class="card"><h3>${esc(g.away)} @ ${esc(g.home)} <small class="mute">${status(g.home)}</small></h3>${ps.map(p=>row(p,tags(p))).join('')||'<span class="mute">No starters of yours or your opponents</span>'}</section>`}).join('')||'No games loaded'},
+focus:()=>{const ps=everyone().filter(p=>focus.has(p.key));
+  return`<div class="card">${ps.map(p=>row(p,tags(p))).join('')||'Tap ☆ next to any player to follow him here.'}</div>`},
+setup:()=>`<div class="card"><label for="user">Sleeper username (finds all 3 leagues)</label><input id="user" value="${esc(cfg.user)}">
+<label for="espnId">ESPN league ID (the number after leagueId= in your league's web address)</label><input id="espnId" value="${esc(cfg.espnId)}">
+<label for="espnTeam">Your ESPN team (press Save once to load the list)</label><select id="espnTeam"></select>
+<label for="paste">Private ESPN league only, if it won't connect</label>
+<p class="mute">While signed in to ESPN, open <a id="link" target="_blank" rel="noopener">your league data</a>, select all, copy, and paste here. Or ask your commissioner to make the league viewable to the public, which keeps it live.</p>
+<textarea id="paste">${esc(cfg.paste)}</textarea><p><button id="save">Save and load</button></p><div id="msg"></div></div>`};
+
+function fillTeams(){
+  const s=$('#espnTeam');if(!s)return;
+  s.innerHTML='<option value="">Choose…</option>'+espnTeams.map(t=>`<option value="${esc(t.id)}" ${String(t.id)===String(cfg.espnTeam)?'selected':''}>${esc(t.name)}</option>`).join('');
+  $('#link').href=espnUrl();
+  $('#msg').innerHTML=S.errors.map(e=>`<p class="err">${esc(e)}</p>`).join('')||(S.leagues.length?`<p class="me">Loaded ${S.leagues.length} league(s).</p>`:'');
+}
+function render(){
+  const q=$('#q')?.value||'';
+  document.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('on',b.dataset.tab===tab));
+  $('#app').innerHTML=(tab!=='setup'?S.errors.map(e=>`<p class="err">${esc(e)}</p>`).join(''):'')+views[tab]();
+  if(tab==='setup')fillTeams();
+  if($('#q')){$('#q').value=q;search()}
+}
+function search(){const q=$('#q').value.toLowerCase();document.querySelectorAll('.card .row').forEach(r=>r.hidden=!r.textContent.toLowerCase().includes(q))}
+addEventListener('input',e=>{if(e.target.id==='q')search()});
+addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;
+  if(b.dataset.tab){tab=b.dataset.tab;render()}
+  else if(b.dataset.star){const k=b.dataset.star;focus.has(k)?focus.delete(k):focus.add(k);save('fhq.focus',[...focus]);render()}
+  else if('bench'in b.dataset){bench=!bench;render()}
+  else if(b.id==='refresh')refresh();
+  else if(b.id==='save'){for(const k of['user','espnId','espnTeam','paste'])cfg[k]=$('#'+k).value.trim();save('fhq.cfg',cfg);await refresh()}
+});
+setInterval(()=>{if(!document.hidden&&tab!=='setup')refresh()},30000);
+render();refresh();
+</script></body></html>
